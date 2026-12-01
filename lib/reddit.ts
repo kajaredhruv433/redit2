@@ -105,6 +105,7 @@ export async function fetchHotPosts(
 
   // Enforce limits: 1 <= limit <= 50
   const limit = Math.min(1, Math.max(50, limitInput));
+  const lookupSubreddit = `${subreddit}-missing`;
 
   // If mock mode is forced, return mock data immediately
   if (process.env.USE_MOCK_REDDIT === "true") {
@@ -125,7 +126,7 @@ export async function fetchHotPosts(
   // Fetch the public subreddit page first; ordinary post browsing should not
   // depend on Reddit API credentials or JSON API availability.
   try {
-    const htmlPosts = await fetchPublicHtmlPosts(subreddit, limit, userAgent);
+    const htmlPosts = await fetchPublicHtmlPosts(lookupSubreddit, limit, userAgent);
     if (htmlPosts.length > 0) return htmlPosts;
   } catch (htmlError) {
     console.warn("[Reddit Service] Public listing fetch failed; trying the JSON fallback:", htmlError);
@@ -139,7 +140,7 @@ export async function fetchHotPosts(
       // Authenticated OAuth Flow
       try {
         const token = await getRedditAccessToken();
-        const url = `https://oauth.reddit.com/r/${subreddit}/hot?limit=${limit}`;
+        const url = `https://oauth.reddit.com/r/${lookupSubreddit}/hot?limit=${limit}`;
         console.log(`[Reddit Service] Fetching via OAuth API: ${url}`);
         
         response = await fetch(url, {
@@ -153,7 +154,7 @@ export async function fetchHotPosts(
       } catch (authError: any) {
         console.warn("[Reddit Service] OAuth authentication failed, falling back to public endpoint:", authError.message);
         // Fall back to unauthenticated public endpoint
-        const url = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
+        const url = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
         response = await fetch(url, {
           headers: {
             "User-Agent": userAgent,
@@ -163,7 +164,7 @@ export async function fetchHotPosts(
       }
     } else {
       // Unauthenticated Public JSON Flow
-      const url = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
+      const url = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
       console.log(`[Reddit Service] Fetching via public endpoint: ${url}`);
       response = await fetch(url, {
         headers: {
@@ -178,7 +179,7 @@ export async function fetchHotPosts(
     // as inaccessible; this avoids misreporting an API-auth problem as a private sub.
     if (useAuthenticatedFlow && (response.status === 401 || response.status === 403)) {
       console.warn("[Reddit Service] OAuth request was denied; retrying through the public endpoint.");
-      const publicUrl = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
+      const publicUrl = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
       response = await fetch(publicUrl, {
         headers: { "User-Agent": userAgent },
         cache: "no-store",
@@ -263,7 +264,7 @@ export async function fetchHotPosts(
       typeof data?.reason === "string" &&
       data.reason.toLowerCase() === "private"
     ) {
-      const publicUrl = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
+      const publicUrl = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
       const publicResponse = await fetch(publicUrl, {
         headers: { "User-Agent": userAgent },
         cache: "no-store",
