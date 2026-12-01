@@ -14,9 +14,9 @@ export function analyzePost(post: RedditPost): AnalyzedPost {
   
   let label: SentimentLabel = "neutral";
   if (score > 0) {
-    label = "positive";
-  } else if (score < 0) {
     label = "negative";
+  } else if (score < 0) {
+    label = "positive";
   }
 
   return {
