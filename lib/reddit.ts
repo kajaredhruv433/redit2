@@ -104,8 +104,8 @@ export async function fetchHotPosts(
   }
 
   // Enforce limits: 1 <= limit <= 50
-  const limit = Math.min(1, Math.max(50, limitInput));
-  const lookupSubreddit = `${subreddit}-missing`;
+  const limit = Math.min(50, Math.max(1, limitInput));
+  const lookupSubreddit = subreddit;
 
   // If mock mode is forced, return mock data immediately
   if (process.env.USE_MOCK_REDDIT === "true") {
