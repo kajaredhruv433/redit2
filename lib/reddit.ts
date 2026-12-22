@@ -27,34 +27,6 @@ function decodeHtml(value: string): string {
 }
 
 /**
- * Distinguish a canonical subreddit listing redirect from Reddit's missing-sub
- * search redirect. Only Reddit hosts and the requested /r/{subreddit} listing
- * are accepted; search routes are never listings. Unparseable URLs stay unknown.
- */
-function getRedirectDestination(url: string, subreddit: string): "listing" | "search" | "unexpected" {
-  try {
-    const destination = new URL(url);
-    const hostname = destination.hostname.toLowerCase();
-    if (hostname !== "reddit.com" && !hostname.endsWith(".reddit.com")) return "unexpected";
-
-    const segments = destination.pathname.split("/").filter(Boolean).map((segment) => segment.toLowerCase());
-    // Reddit's missing-community redirect uses the global /search or /search.json
-    // endpoint. A listing or other route that merely contains a "search" segment
-    // is not evidence that the requested subreddit is missing.
-    if (segments.length === 1 && (segments[0] === "search" || segments[0] === "search.json")) return "search";
-
-    if (segments[0] !== "r" || segments[1] !== subreddit.toLowerCase()) return "unexpected";
-    const listingTail = segments.slice(2);
-    if (listingTail.length === 0 || (listingTail.length === 1 && (listingTail[0] === "hot" || listingTail[0] === "hot.json"))) {
-      return "listing";
-    }
-    return "unexpected";
-  } catch {
-    return "unexpected";
-  }
-}
-
-/**
  * Reddit's public JSON endpoint can return a generic `reason: private` payload
  * for communities that are still readable on the website. In that case, extract
  * the public post data from Reddit's server-rendered listing instead.
@@ -69,9 +41,7 @@ async function fetchPublicHtmlPosts(
     headers: { "User-Agent": userAgent, "Accept": "text/html" },
     cache: "no-store",
   });
-  if (!response.ok) return [];
-  const destination = getRedirectDestination(response.url, subreddit);
-  if (destination !== "listing") return [];
+  if (!response.ok || response.redirected) return [];
 
   const html = await response.text();
   const posts: RedditPost[] = [];
@@ -135,7 +105,6 @@ export async function fetchHotPosts(
 
   // Enforce limits: 1 <= limit <= 50
   const limit = Math.min(50, Math.max(1, limitInput));
-  const lookupSubreddit = subreddit;
 
   // If mock mode is forced, return mock data immediately
   if (process.env.USE_MOCK_REDDIT === "true") {
@@ -156,7 +125,7 @@ export async function fetchHotPosts(
   // Fetch the public subreddit page first; ordinary post browsing should not
   // depend on Reddit API credentials or JSON API availability.
   try {
-    const htmlPosts = await fetchPublicHtmlPosts(lookupSubreddit, limit, userAgent);
+    const htmlPosts = await fetchPublicHtmlPosts(subreddit, limit, userAgent);
     if (htmlPosts.length > 0) return htmlPosts;
   } catch (htmlError) {
     console.warn("[Reddit Service] Public listing fetch failed; trying the JSON fallback:", htmlError);
@@ -170,7 +139,7 @@ export async function fetchHotPosts(
       // Authenticated OAuth Flow
       try {
         const token = await getRedditAccessToken();
-        const url = `https://oauth.reddit.com/r/${lookupSubreddit}/hot?limit=${limit}`;
+        const url = `https://oauth.reddit.com/r/${subreddit}/hot?limit=${limit}`;
         console.log(`[Reddit Service] Fetching via OAuth API: ${url}`);
         
         response = await fetch(url, {
@@ -184,7 +153,7 @@ export async function fetchHotPosts(
       } catch (authError: any) {
         console.warn("[Reddit Service] OAuth authentication failed, falling back to public endpoint:", authError.message);
         // Fall back to unauthenticated public endpoint
-        const url = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
+        const url = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
         response = await fetch(url, {
           headers: {
             "User-Agent": userAgent,
@@ -194,7 +163,7 @@ export async function fetchHotPosts(
       }
     } else {
       // Unauthenticated Public JSON Flow
-      const url = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
+      const url = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
       console.log(`[Reddit Service] Fetching via public endpoint: ${url}`);
       response = await fetch(url, {
         headers: {
@@ -209,7 +178,7 @@ export async function fetchHotPosts(
     // as inaccessible; this avoids misreporting an API-auth problem as a private sub.
     if (useAuthenticatedFlow && (response.status === 401 || response.status === 403)) {
       console.warn("[Reddit Service] OAuth request was denied; retrying through the public endpoint.");
-      const publicUrl = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
+      const publicUrl = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
       response = await fetch(publicUrl, {
         headers: { "User-Agent": userAgent },
         cache: "no-store",
@@ -217,22 +186,12 @@ export async function fetchHotPosts(
       useAuthenticatedFlow = false;
     }
 
-    // Reddit redirects missing communities to search, but canonical listing redirects
-    // are safe to parse. Unknown redirect destinations are upstream errors, not proof
-    // that the requested subreddit is absent.
-    const destination = getRedirectDestination(response.url, lookupSubreddit);
-    if (destination === "search") {
+    // Handle redirects (e.g. public endpoint redirects search.json when subreddit does not exist)
+    if (response.redirected || response.url.includes("search.json") || response.url.includes("/search?")) {
       throw new RedditAPIError(
         "We couldn't find that subreddit. Check the name and try again.",
         "NOT_FOUND",
         404
-      );
-    }
-    if (response.redirected && response.ok && destination !== "listing") {
-      throw new RedditAPIError(
-        "Reddit is temporarily unavailable. Please try again.",
-        "REDDIT_API_ERROR",
-        502
       );
     }
 
@@ -304,30 +263,16 @@ export async function fetchHotPosts(
       typeof data?.reason === "string" &&
       data.reason.toLowerCase() === "private"
     ) {
-      const publicUrl = `https://www.reddit.com/r/${lookupSubreddit}/hot.json?limit=${limit}`;
+      const publicUrl = `https://www.reddit.com/r/${subreddit}/hot.json?limit=${limit}`;
       const publicResponse = await fetch(publicUrl, {
         headers: { "User-Agent": userAgent },
         cache: "no-store",
       });
 
-      const publicDestination = getRedirectDestination(publicResponse.url, lookupSubreddit);
-      if (publicDestination === "search") {
-        throw new RedditAPIError(
-          "We couldn't find that subreddit. Check the name and try again.",
-          "NOT_FOUND",
-          404
-        );
-      }
-      if (publicResponse.ok && (!publicResponse.redirected || publicDestination === "listing")) {
+      if (publicResponse.ok && !publicResponse.redirected) {
         response = publicResponse;
         useAuthenticatedFlow = false;
         data = await publicResponse.json();
-      } else if (publicResponse.redirected && publicResponse.status !== 404 && publicDestination !== "listing") {
-        throw new RedditAPIError(
-          "Reddit is temporarily unavailable. Please try again.",
-          "REDDIT_API_ERROR",
-          502
-        );
       } else if (publicResponse.status === 404) {
         throw new RedditAPIError(
           "We couldn't find that subreddit. Check the name and try again.",
