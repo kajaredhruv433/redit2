@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL shown in the terminal. The app creates `roamly.db` in the project folder on first use. No environment file is needed for local development. Create an account with a valid email and a password of at least 10 characters; the starter Lisbon itinerary is attached to new accounts.
+Open the Vite URL shown in the terminal. The app creates `roamly.db` in the project folder on first use. No environment file is needed for local development. To test against your Turso database instead, copy `.env.example` to `.env` and fill in `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`; `npm run dev` loads `.env` automatically. Create an account with a valid email and a password of at least 10 characters; the starter Lisbon itinerary is attached to new accounts.
 
 ## Vercel production database
 
