@@ -5,19 +5,7 @@ import { promisify } from 'node:util'
 
 const scrypt = promisify(scryptCallback)
 const app = express()
-app.use(express.json({ limit: '32kb' }))
-
-const firstTrip = [
-  { id: 'hotel', day: 'FRI', time: '3:00 PM', title: 'Check in at Casa do Pátio', place: 'Alfama · Boutique stay', category: 'stay', price: 168, duration: '2 nights', color: 'lavender' },
-  { id: 'tram', day: 'FRI', time: '5:30 PM', title: 'Ride the yellow tram 28', place: 'Martim Moniz → Graça', category: 'walk', price: 8, duration: '45 min', color: 'sunshine' },
-  { id: 'dinner', day: 'FRI', time: '8:00 PM', title: 'Petiscos at Taberna Sal Grosso', place: 'Santa Apolónia · Portuguese', category: 'food', price: 42, duration: '1.5 hours', color: 'peach' },
-  { id: 'viewpoint', day: 'SAT', time: '9:00 AM', title: 'Sunrise at Miradouro da Graça', place: 'Graça · Viewpoint', category: 'walk', price: 0, duration: '1 hour', color: 'mint' },
-  { id: 'coffee', day: 'SAT', time: '10:30 AM', title: 'Coffee and pastel de nata', place: 'Manteigaria · Bakery', category: 'coffee', price: 12, duration: '40 min', color: 'peach' },
-  { id: 'museum', day: 'SAT', time: '1:00 PM', title: 'MAAT riverside galleries', place: 'Belém · Contemporary art', category: 'culture', price: 18, duration: '2 hours', color: 'blue' },
-  { id: 'dinner-sat', day: 'SAT', time: '7:30 PM', title: 'Dinner at Prado', place: 'Sé · Seasonal tasting', category: 'food', price: 76, duration: '2 hours', color: 'lavender' },
-  { id: 'market', day: 'SUN', time: '9:30 AM', title: 'Browse the Feira da Ladra', place: 'Campo de Santa Clara · Market', category: 'culture', price: 0, duration: '1.5 hours', color: 'sunshine' },
-  { id: 'brunch', day: 'SUN', time: '12:00 PM', title: 'Long brunch at Heim Café', place: 'Santos · Brunch spot', category: 'food', price: 28, duration: '1 hour', color: 'mint' },
-]
+app.use(express.json({ limit: '300kb' }))
 
 let clientPromise: Promise<Client> | undefined
 function db() {
@@ -29,7 +17,7 @@ function db() {
     await client.batch([
       'CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)',
       'CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL)',
-      'CREATE TABLE IF NOT EXISTS trips (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, activities TEXT NOT NULL, saved_ids TEXT NOT NULL, updated_at TEXT NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS planners (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, data TEXT NOT NULL, updated_at TEXT NOT NULL)',
     ], 'write')
     return client
   })()
@@ -43,7 +31,7 @@ function tokenHash(token: string) { return createHash('sha256').update(token).di
 async function currentUser(req: express.Request) {
   const token = (req.headers.cookie || '').match(/(?:^|;\s*)roamly_session=([^;]+)/)?.[1]
   if (!token) return null
-  const result = await (await db()).execute({ sql: 'SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?', args: [decodeURIComponent(token), new Date().toISOString()] })
+  const result = await (await db()).execute({ sql: 'SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?', args: [tokenHash(decodeURIComponent(token)), new Date().toISOString()] })
   return result.rows[0] as unknown as { id: string; email: string; name: string } | undefined || null
 }
 async function makePasswordHash(password: string) {
@@ -81,7 +69,6 @@ app.post('/api/auth/signup', async (req, res) => {
     const id = randomBytes(16).toString('hex')
     try { await client.execute({ sql: 'INSERT INTO users(id,email,name,password_hash,created_at) VALUES(?,?,?,?,?)', args: [id, email, name, await makePasswordHash(password), new Date().toISOString()] }) }
     catch (error) { if (String(error).includes('UNIQUE')) return res.status(409).json({ error: 'An account with that email already exists. Sign in instead.' }); throw error }
-    await client.execute({ sql: 'INSERT INTO trips(user_id,activities,saved_ids,updated_at) VALUES(?,?,?,?)', args: [id, JSON.stringify(firstTrip), '["sunset"]', new Date().toISOString()] })
     await issueSession(res, id)
     res.status(201).json({ user: { id, email, name } })
   } catch { res.status(503).json({ error: 'Could not create your account. Check the database setup and try again.' }) }
@@ -103,24 +90,35 @@ app.post('/api/auth/logout', async (req, res) => {
   res.setHeader('Set-Cookie', `roamly_session=; ${cookieOptions(0)}`)
   res.json({ ok: true })
 })
-app.get('/api/trip', async (req, res) => {
+function validPlanner(value: unknown): value is { trips: unknown[]; activeTripId: string | null } {
+  if (!value || typeof value !== 'object') return false
+  const { trips, activeTripId } = value as { trips?: unknown; activeTripId?: unknown }
+  if (!Array.isArray(trips) || trips.length > 25) return false
+  if (activeTripId !== null && typeof activeTripId !== 'string') return false
+  return trips.every((trip) => {
+    if (!trip || typeof trip !== 'object') return false
+    const { id, stops, savedPlaceIds } = trip as { id?: unknown; stops?: unknown; savedPlaceIds?: unknown }
+    return typeof id === 'string' && Array.isArray(stops) && stops.length <= 150 && Array.isArray(savedPlaceIds) && savedPlaceIds.length <= 200
+  })
+}
+app.get('/api/planner', async (req, res) => {
   try {
     const user = await currentUser(req)
-    if (!user) return res.status(401).json({ error: 'Sign in to open your trip.' })
-    const result = await (await db()).execute({ sql: 'SELECT activities,saved_ids FROM trips WHERE user_id=?', args: [user.id] })
-    const row = result.rows[0] as unknown as { activities: string; saved_ids: string } | undefined
-    res.json({ activities: row ? JSON.parse(row.activities) : [], savedIds: row ? JSON.parse(row.saved_ids) : [] })
-  } catch { res.status(503).json({ error: 'Could not load your trip.' }) }
+    if (!user) return res.status(401).json({ error: 'Sign in to open your trips.' })
+    const result = await (await db()).execute({ sql: 'SELECT data FROM planners WHERE user_id=?', args: [user.id] })
+    const row = result.rows[0] as unknown as { data: string } | undefined
+    res.json({ planner: row ? JSON.parse(row.data) : null })
+  } catch { res.status(503).json({ error: 'Could not load your trips.' }) }
 })
-app.put('/api/trip', async (req, res) => {
+app.put('/api/planner', async (req, res) => {
   try {
     const user = await currentUser(req)
-    if (!user) return res.status(401).json({ error: 'Sign in to save your trip.' })
-    const { activities, savedIds } = req.body || {}
-    if (!Array.isArray(activities) || activities.length > 200 || !Array.isArray(savedIds) || savedIds.length > 200) return res.status(400).json({ error: 'Trip data is invalid.' })
-    await (await db()).execute({ sql: 'INSERT INTO trips(user_id,activities,saved_ids,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET activities=excluded.activities,saved_ids=excluded.saved_ids,updated_at=excluded.updated_at', args: [user.id, JSON.stringify(activities), JSON.stringify(savedIds), new Date().toISOString()] })
+    if (!user) return res.status(401).json({ error: 'Sign in to save your trips.' })
+    const planner = { trips: req.body?.trips, activeTripId: req.body?.activeTripId ?? null }
+    if (!validPlanner(planner)) return res.status(400).json({ error: 'Trip data is invalid.' })
+    await (await db()).execute({ sql: 'INSERT INTO planners(user_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at', args: [user.id, JSON.stringify(planner), new Date().toISOString()] })
     res.json({ ok: true })
-  } catch { res.status(503).json({ error: 'Could not save your trip.' }) }
+  } catch { res.status(503).json({ error: 'Could not save your trips.' }) }
 })
 
 export default app
