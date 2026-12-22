@@ -1,10 +1,17 @@
-import { useMemo, useState } from 'react'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, Coffee, Compass, Heart, Hotel, MapPin, Menu, Plus, Search, Settings2, Sparkles, Utensils, X } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, Coffee, Compass, Heart, Hotel, LockKeyhole, MapPin, Menu, Plus, Search, Settings2, Sparkles, Utensils, X } from 'lucide-react'
 import './App.css'
 
 type Day = 'FRI' | 'SAT' | 'SUN'
 type View = 'trips' | 'discover' | 'saved'
 type Activity = { id: string; day: Day; time: string; title: string; place: string; category: 'food' | 'culture' | 'stay' | 'coffee' | 'walk'; price: number; duration: string; color: string }
+type User = { id: string; email: string; name: string }
+async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...options?.headers } })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(body.error || 'Something went wrong. Please try again.')
+  return body as T
+}
 
 const days: { id: Day; label: string; date: string }[] = [
   { id: 'FRI', label: 'Friday', date: '18 Oct' }, { id: 'SAT', label: 'Saturday', date: '19 Oct' }, { id: 'SUN', label: 'Sunday', date: '20 Oct' },
@@ -49,7 +56,25 @@ function MapArtwork() {
   </div>
 }
 
+function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User, isNew: boolean) => void }) {
+  const [mode, setMode] = useState<'login' | 'signup'>('signup')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async (event: FormEvent) => {
+    event.preventDefault(); setError(''); setBusy(true)
+    try { const result = await api<{ user: User }>(`/api/auth/${mode}`, { method: 'POST', body: JSON.stringify({ name, email, password }) }); onAuthenticated(result.user, mode === 'signup') }
+    catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not sign in.') } finally { setBusy(false) }
+  }
+  return <main className="auth-screen"><section className="auth-card"><a className="brand auth-brand" href="#top"><span className="brand-mark"><Compass size={22}/></span><span>roamly<span className="brand-dot">.</span></span></a><div className="eyebrow"><span className="eyebrow-line"/> YOUR LITTLE ESCAPE</div><h1>{mode === 'signup' ? 'Make room for a getaway.' : 'Welcome back.'}</h1><p className="auth-intro">Sign in to keep your plans and favorite places together.</p><form onSubmit={submit} className="auth-form">{mode === 'signup' && <label>Your name<input autoComplete="name" required minLength={2} maxLength={60} value={name} onChange={event => setName(event.target.value)} placeholder="Alex Morgan"/></label>}<label>Email address<input type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com"/></label><label>Password<input type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} required minLength={mode === 'signup' ? 10 : undefined} value={password} onChange={event => setPassword(event.target.value)} placeholder={mode === 'signup' ? 'At least 10 characters' : 'Your password'}/></label>{error && <div className="auth-error" role="alert">{error}</div>}<button className="auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create your account' : 'Sign in'} <ArrowRight size={16}/></button></form><p className="auth-switch">{mode === 'signup' ? 'Already planned with us?' : 'New to Roamly?'} <button onClick={() => { setMode(mode === 'signup' ? 'login' : 'signup'); setError('') }}>{mode === 'signup' ? 'Sign in' : 'Create an account'}</button></p><div className="auth-note"><LockKeyhole size={14}/> Your trip is saved to your private account.</div></section></main>
+}
+
 function App() {
+  const [user, setUser] = useState<User | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [tripLoaded, setTripLoaded] = useState(false)
   const [activeView, setActiveView] = useState<View>('trips')
   const [activeDay, setActiveDay] = useState<Day>('FRI')
   const [activities, setActivities] = useState(starterActivities)
@@ -57,6 +82,16 @@ function App() {
   const [search, setSearch] = useState('')
   const [toast, setToast] = useState('')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  useEffect(() => { api<{ user: User | null }>('/api/auth/me').then(({ user: current }) => setUser(current)).catch(() => {}).finally(() => setAuthLoading(false)) }, [])
+  useEffect(() => {
+    if (!user) { setTripLoaded(false); return }
+    api<{ activities: Activity[]; savedIds: string[] }>('/api/trip').then(data => { setActivities(data.activities); setSavedIds(data.savedIds); setTripLoaded(true) }).catch(() => setTripLoaded(true))
+  }, [user?.id])
+  useEffect(() => {
+    if (!user || !tripLoaded) return
+    const timer = window.setTimeout(() => { api('/api/trip', { method: 'PUT', body: JSON.stringify({ activities, savedIds }) }).catch(() => showToast('Could not save changes. Check your connection.')) }, 350)
+    return () => window.clearTimeout(timer)
+  }, [user?.id, tripLoaded, activities, savedIds])
   const dayActivities = useMemo(() => activities.filter((activity) => activity.day === activeDay), [activities, activeDay])
   const totalSpent = activities.reduce((total, activity) => total + activity.price, 0)
   const remainingBudget = Math.max(0, 520 - totalSpent)
@@ -72,6 +107,9 @@ function App() {
   const removeActivity = (id: string) => { const activity = activities.find((item) => item.id === id); setActivities((current) => current.filter((item) => item.id !== id)); if (activity) showToast(`${activity.title} removed`) }
   const navItems: { id: View; label: string; icon: typeof Compass }[] = [{ id: 'trips', label: 'My trips', icon: CalendarDays }, { id: 'discover', label: 'Discover', icon: Compass }, { id: 'saved', label: 'Saved places', icon: Bookmark }]
 
+  if (authLoading) return <main className="auth-screen"><div className="auth-loading">Opening your travel journal…</div></main>
+  if (!user) return <AuthScreen onAuthenticated={(nextUser, isNew) => { setUser(nextUser); if (isNew) { setActivities(starterActivities); setSavedIds(['sunset']) } }}/>
+
   return <div className="app-shell">
     <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
       <a className="brand" href="#top" aria-label="Roamly home"><span className="brand-mark"><Compass size={22} strokeWidth={2.5}/></span><span>roamly<span className="brand-dot">.</span></span></a>
@@ -80,11 +118,11 @@ function App() {
       <div className="sidebar-label sidebar-label-trips">UP NEXT</div>
       <button className="trip-mini" onClick={() => setActiveView('trips')}><span className="trip-mini-art"><span>PT</span></span><span className="trip-mini-text"><strong>Lisbon weekend</strong><small>Oct 18 – 20 · 3 days</small></span><span className="trip-mini-dot"/></button>
       <button className="new-trip-button" onClick={() => showToast('Your next trip is ready to plan')}><Plus size={16}/> Plan a new trip</button>
-      <div className="sidebar-bottom"><div className="help-card"><span className="help-icon"><CircleHelp size={17}/></span><div><strong>Need a hand?</strong><small>Our travel guide is here</small></div><ArrowRight size={15}/></div><button className="profile-button"><span className="avatar avatar-small">D</span><span><strong>Dhruv</strong><small>Free explorer</small></span><ChevronDown size={15}/></button></div>
+      <div className="sidebar-bottom"><div className="help-card"><span className="help-icon"><CircleHelp size={17}/></span><div><strong>Need a hand?</strong><small>Our travel guide is here</small></div><ArrowRight size={15}/></div><button className="profile-button" onClick={async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); setUser(null) }} title="Sign out"><span className="avatar avatar-small">{user.name[0]?.toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small></span><ChevronDown size={15}/></button></div>
     </aside>
 
     <main className="main-content" id="top">
-      <header className="topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileNavOpen((open) => !open)}><Menu size={21}/></button><div className="breadcrumb">My trips <span>/</span> <strong>Lisbon weekend</strong></div><div className="topbar-actions"><button className="icon-button" aria-label="Search"><Search size={18}/></button><button className="icon-button notification-button" aria-label="Notifications"><span/><Sparkles size={18}/></button><span className="avatar">D</span></div></header>
+      <header className="topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileNavOpen((open) => !open)}><Menu size={21}/></button><div className="breadcrumb">My trips <span>/</span> <strong>Lisbon weekend</strong></div><div className="topbar-actions"><button className="icon-button" aria-label="Search"><Search size={18}/></button><button className="icon-button notification-button" aria-label="Notifications"><span/><Sparkles size={18}/></button><span className="avatar">{user.name[0]?.toUpperCase()}</span></div></header>
       <div className="page-content">
         <section className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line"/> YOUR LITTLE ESCAPE</div><h1>Lisbon, <em>at your pace.</em></h1><p className="welcome-copy">A few days of tiled streets, slow lunches, and the sea breeze.</p></div><button className="share-button" onClick={() => showToast('Trip link copied to clipboard')}><ArrowUpRight size={16}/> Share trip</button></section>
         <section className="trip-meta-row" aria-label="Trip details"><div className="trip-meta-item"><span className="meta-icon"><CalendarDays size={16}/></span><span><strong>Oct 18 — 20, 2026</strong><small>Friday to Sunday</small></span></div><span className="meta-divider"/><div className="trip-meta-item"><span className="meta-icon"><MapPin size={16}/></span><span><strong>Lisbon, Portugal</strong><small>Western Europe · UTC +1</small></span></div><span className="meta-divider"/><div className="trip-meta-item"><span className="meta-icon"><Compass size={16}/></span><span><strong>3 days, 2 nights</strong><small>One lovely weekend</small></span></div><button className="edit-trip-button" onClick={() => showToast('Trip details are up to date')}><Settings2 size={16}/> Edit trip</button></section>
