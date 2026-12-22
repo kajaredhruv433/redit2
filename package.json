@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"tsx server/local.ts\" \"vite\"",
-    "typecheck:server": "tsc --ignoreConfig --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --esModuleInterop --skipLibCheck --types node,express server/app.ts server/local.ts \"api/[...path].ts\"",
+    "typecheck:server": "tsc --ignoreConfig --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --esModuleInterop --skipLibCheck --types node,express server/app.ts server/local.ts api/index.ts",
     "build": "npm run typecheck:server && tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview"
