@@ -27,6 +27,34 @@ function decodeHtml(value: string): string {
 }
 
 /**
+ * Distinguish a canonical subreddit listing redirect from Reddit's missing-sub
+ * search redirect. Only Reddit hosts and the requested /r/{subreddit} listing
+ * are accepted; search routes are never listings. Unparseable URLs stay unknown.
+ */
+function getRedirectDestination(url: string, subreddit: string): "listing" | "search" | "unexpected" {
+  try {
+    const destination = new URL(url);
+    const hostname = destination.hostname.toLowerCase();
+    if (hostname !== "reddit.com" && !hostname.endsWith(".reddit.com")) return "unexpected";
+
+    const segments = destination.pathname.split("/").filter(Boolean).map((segment) => segment.toLowerCase());
+    // Reddit's missing-community redirect uses the global /search or /search.json
+    // endpoint. A listing or other route that merely contains a "search" segment
+    // is not evidence that the requested subreddit is missing.
+    if (segments.length === 1 && (segments[0] === "search" || segments[0] === "search.json")) return "search";
+
+    if (segments[0] !== "r" || segments[1] !== subreddit.toLowerCase()) return "unexpected";
+    const listingTail = segments.slice(2);
+    if (listingTail.length === 0 || (listingTail.length === 1 && (listingTail[0] === "hot" || listingTail[0] === "hot.json"))) {
+      return "listing";
+    }
+    return "unexpected";
+  } catch {
+    return "unexpected";
+  }
+}
+
+/**
  * Reddit's public JSON endpoint can return a generic `reason: private` payload
  * for communities that are still readable on the website. In that case, extract
  * the public post data from Reddit's server-rendered listing instead.
@@ -41,7 +69,9 @@ async function fetchPublicHtmlPosts(
     headers: { "User-Agent": userAgent, "Accept": "text/html" },
     cache: "no-store",
   });
-  if (!response.ok || response.redirected) return [];
+  if (!response.ok) return [];
+  const destination = getRedirectDestination(response.url, subreddit);
+  if (destination !== "listing") return [];
 
   const html = await response.text();
   const posts: RedditPost[] = [];
@@ -187,12 +217,22 @@ export async function fetchHotPosts(
       useAuthenticatedFlow = false;
     }
 
-    // Handle redirects (e.g. public endpoint redirects search.json when subreddit does not exist)
-    if (response.redirected || response.url.includes("search.json") || response.url.includes("/search?")) {
+    // Reddit redirects missing communities to search, but canonical listing redirects
+    // are safe to parse. Unknown redirect destinations are upstream errors, not proof
+    // that the requested subreddit is absent.
+    const destination = getRedirectDestination(response.url, lookupSubreddit);
+    if (destination === "search") {
       throw new RedditAPIError(
         "We couldn't find that subreddit. Check the name and try again.",
         "NOT_FOUND",
         404
+      );
+    }
+    if (response.redirected && response.ok && destination !== "listing") {
+      throw new RedditAPIError(
+        "Reddit is temporarily unavailable. Please try again.",
+        "REDDIT_API_ERROR",
+        502
       );
     }
 
@@ -270,10 +310,24 @@ export async function fetchHotPosts(
         cache: "no-store",
       });
 
-      if (publicResponse.ok && !publicResponse.redirected) {
+      const publicDestination = getRedirectDestination(publicResponse.url, lookupSubreddit);
+      if (publicDestination === "search") {
+        throw new RedditAPIError(
+          "We couldn't find that subreddit. Check the name and try again.",
+          "NOT_FOUND",
+          404
+        );
+      }
+      if (publicResponse.ok && (!publicResponse.redirected || publicDestination === "listing")) {
         response = publicResponse;
         useAuthenticatedFlow = false;
         data = await publicResponse.json();
+      } else if (publicResponse.redirected && publicResponse.status !== 404 && publicDestination !== "listing") {
+        throw new RedditAPIError(
+          "Reddit is temporarily unavailable. Please try again.",
+          "REDDIT_API_ERROR",
+          502
+        );
       } else if (publicResponse.status === 404) {
         throw new RedditAPIError(
           "We couldn't find that subreddit. Check the name and try again.",
