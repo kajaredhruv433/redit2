@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, Coffee, Compass, Heart, Hotel, LockKeyhole, MapPin, Menu, Plus, Search, Settings2, Sparkles, Utensils, X } from 'lucide-react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, Coffee, Compass, Eye, EyeOff, Heart, Hotel, LockKeyhole, MapPin, Menu, Plus, Search, Settings2, Sparkles, Utensils, X } from 'lucide-react'
 import './App.css'
 
 type Day = 'FRI' | 'SAT' | 'SUN'
@@ -7,9 +7,11 @@ type View = 'trips' | 'discover' | 'saved'
 type Activity = { id: string; day: Day; time: string; title: string; place: string; category: 'food' | 'culture' | 'stay' | 'coffee' | 'walk'; price: number; duration: string; color: string }
 type User = { id: string; email: string; name: string }
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...options?.headers } })
+  let response: Response
+  try { response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...options?.headers } }) }
+  catch { throw new Error('Could not reach the Roamly server. Check your connection and try again.') }
   const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(body.error || 'Something went wrong. Please try again.')
+  if (!response.ok) throw new Error(body.error || `The server could not finish your request (error ${response.status}). Please try again.`)
   return body as T
 }
 
@@ -63,12 +65,13 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User, isNew: 
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setError(''); setBusy(true)
     try { const result = await api<{ user: User }>(`/api/auth/${mode}`, { method: 'POST', body: JSON.stringify({ name, email, password }) }); onAuthenticated(result.user, mode === 'signup') }
     catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not sign in.') } finally { setBusy(false) }
   }
-  return <main className="auth-screen"><section className="auth-card"><a className="brand auth-brand" href="#top"><span className="brand-mark"><Compass size={22}/></span><span>roamly<span className="brand-dot">.</span></span></a><div className="eyebrow"><span className="eyebrow-line"/> YOUR LITTLE ESCAPE</div><h1>{mode === 'signup' ? 'Make room for a getaway.' : 'Welcome back.'}</h1><p className="auth-intro">Sign in to keep your plans and favorite places together.</p><form onSubmit={submit} className="auth-form">{mode === 'signup' && <label>Your name<input autoComplete="name" required minLength={2} maxLength={60} value={name} onChange={event => setName(event.target.value)} placeholder="Alex Morgan"/></label>}<label>Email address<input type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com"/></label><label>Password<input type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} required minLength={mode === 'signup' ? 10 : undefined} value={password} onChange={event => setPassword(event.target.value)} placeholder={mode === 'signup' ? 'At least 10 characters' : 'Your password'}/></label>{error && <div className="auth-error" role="alert">{error}</div>}<button className="auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create your account' : 'Sign in'} <ArrowRight size={16}/></button></form><p className="auth-switch">{mode === 'signup' ? 'Already planned with us?' : 'New to Roamly?'} <button onClick={() => { setMode(mode === 'signup' ? 'login' : 'signup'); setError('') }}>{mode === 'signup' ? 'Sign in' : 'Create an account'}</button></p><div className="auth-note"><LockKeyhole size={14}/> Your trip is saved to your private account.</div></section></main>
+  return <main className="auth-screen"><section className="auth-card"><a className="brand auth-brand" href="#top"><span className="brand-mark"><Compass size={22}/></span><span>roamly<span className="brand-dot">.</span></span></a><div className="eyebrow"><span className="eyebrow-line"/> YOUR LITTLE ESCAPE</div><h1>{mode === 'signup' ? 'Make room for a getaway.' : 'Welcome back.'}</h1><p className="auth-intro">Sign in to keep your plans and favorite places together.</p><form onSubmit={submit} className="auth-form">{mode === 'signup' && <label>Your name<input autoComplete="name" required minLength={2} maxLength={60} value={name} onChange={event => setName(event.target.value)} placeholder="Alex Morgan"/></label>}<label>Email address<input type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com"/></label><label>Password<span className="password-field"><input type={showPassword ? 'text' : 'password'} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} required minLength={mode === 'signup' ? 10 : undefined} value={password} onChange={event => setPassword(event.target.value)} placeholder={mode === 'signup' ? 'At least 10 characters' : 'Your password'}/><button type="button" className="password-toggle" onClick={() => setShowPassword(shown => !shown)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} title={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></span></label>{error && <div className="auth-error" role="alert">{error}</div>}<button className="auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create your account' : 'Sign in'} <ArrowRight size={16}/></button></form><p className="auth-switch">{mode === 'signup' ? 'Already planned with us?' : 'New to Roamly?'} <button onClick={() => { setMode(mode === 'signup' ? 'login' : 'signup'); setError('') }}>{mode === 'signup' ? 'Sign in' : 'Create an account'}</button></p><div className="auth-note"><LockKeyhole size={14}/> Your trip is saved to your private account.</div></section></main>
 }
 
 function App() {
