@@ -1,4 +1,4 @@
-import serverless from 'serverless-http'
 import app from '../server/app.js'
 
-export default serverless(app)
+// Vercel invokes Node functions as (req, res), which an Express app already is.
+export default app
