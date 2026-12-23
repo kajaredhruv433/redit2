@@ -25,7 +25,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User, isNew: 
   const [showPassword, setShowPassword] = useState(false)
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setError(''); setBusy(true)
-    const endpoint = mode === 'login' ? 'signin' : 'signup'
+    const endpoint = mode === 'login' ? 'login' : 'signup'
     try { const result = await api<{ user: User }>(`/api/auth/${endpoint}`, { method: 'POST', body: JSON.stringify({ name, email, password }) }); onAuthenticated(result.user, mode === 'signup') }
     catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not sign in.') } finally { setBusy(false) }
   }
